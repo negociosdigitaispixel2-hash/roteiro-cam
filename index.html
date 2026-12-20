@@ -50,6 +50,7 @@ select{min-height:44px;border:0;border-radius:22px;background:rgba(255,255,255,.
 #gline::before{left:0;border-left-color:var(--red)}#gline::after{right:0;border-right-color:var(--red)}
 #topbar{position:absolute;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:0 12px;gap:8px;pointer-events:none}
 #topbar>*{pointer-events:auto}
+#teethChip{font-size:14px}#teethChip.on{background:#fff;color:#000}
 #timer{background:rgba(0,0,0,.55);border-radius:14px;padding:4px 12px;font-variant-numeric:tabular-nums;font-weight:700}
 #timer.rec::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--red);margin-right:8px;vertical-align:1px}
 #bottom{position:absolute;left:0;right:0;bottom:0;padding:10px 0 calc(var(--sb) + 14px);background:linear-gradient(transparent,rgba(0,0,0,.7) 35%)}
@@ -85,7 +86,8 @@ input[type=range]{width:100%;accent-color:var(--red);height:30px}
 #msg p{max-width:420px}
 
 /* revisão */
-#review{background:#000;display:grid;grid-template-rows:1fr auto}
+#review{background:#000;display:grid;grid-template-rows:auto 1fr auto}
+#revTop{display:flex;justify-content:space-between;gap:8px;padding:calc(var(--st) + 8px) 12px 8px}
 #review video{width:100%;height:100%;object-fit:contain;background:#000;min-height:0}
 #review .acts{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;padding:12px 12px calc(var(--sb) + 14px)}
 #review .acts p{flex-basis:100%;text-align:center;margin:0;color:var(--dim);font-size:13px}
@@ -119,6 +121,7 @@ input[type=range]{width:100%;accent-color:var(--red);height:30px}
     <button id="close" aria-label="Voltar">✕</button>
     <span id="timer">00:00</span>
     <span class="row">
+      <button id="teethChip" aria-label="Clarear dentes">Dentes</button>
       <button id="flipcam" aria-label="Trocar câmera">⟲</button>
       <button id="setsBtn" aria-label="Ajustes do texto">Aa</button>
     </span>
@@ -140,6 +143,7 @@ input[type=range]{width:100%;accent-color:var(--red);height:30px}
 
   <div id="adj" class="panel" hidden>
     <h2>Ajustar imagem <button id="adjClose">Pronto</button></h2>
+    <label>Clarear dentes: <b id="teethV"></b><input type="range" id="teeth" min="0" max="1" step="0.05"></label>
     <div id="sliders"></div>
     <button id="adjReset">Voltar ao filtro</button>
   </div>
@@ -167,6 +171,10 @@ input[type=range]{width:100%;accent-color:var(--red);height:30px}
 </section>
 
 <section id="review" class="screen" hidden>
+  <div id="revTop">
+    <button id="revBack">← Voltar</button>
+    <button id="revHome">Início</button>
+  </div>
   <video id="out" playsinline controls></video>
   <div class="acts">
     <button class="red" id="share">Salvar no celular</button>
@@ -206,7 +214,11 @@ function paintChips(){
   $('chips').innerHTML=FILTERS.map(f=>'<button data-f="'+f[0]+'" class="'+(f[0]===S.filter?'on':'')+'">'+f[1]+'</button>').join('');
 }
 $('chips').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;S.filter=b.dataset.f;saveS();F=base(S.filter);store.set('tweak',{});paintChips();paintSliders()});
-function paintSliders(){
+/* clarear dentes fica à parte do filtro: trocar de filtro não desliga */
+function paintTeeth(){$('teeth').value=S.teeth||0;$('teethV').textContent=S.teeth?Math.round(S.teeth*100)+'%':'desligado';$('teethChip').classList.toggle('on',!!S.teeth)}
+$('teeth').addEventListener('input',e=>{S.teeth=+e.target.value;if(S.teeth)S.teethLast=S.teeth;saveS();paintTeeth()});
+$('teethChip').addEventListener('click',()=>{S.teeth=S.teeth?0:(S.teethLast||.6);saveS();paintTeeth()});
+function paintSliders(){paintTeeth();
   $('sliders').innerHTML=KNOBS.map(([k,n,lo,hi])=>'<label>'+n+': <b id="v_'+k+'">'+Math.round(F[k]*100)+'</b><input type="range" id="k_'+k+'" min="'+lo+'" max="'+hi+'" step="0.01" value="'+F[k]+'"></label>').join('');
 }
 $('sliders').addEventListener('input',e=>{const k=e.target.id.slice(2);F[k]=+e.target.value;$('v_'+k).textContent=Math.round(F[k]*100);
@@ -249,8 +261,14 @@ const gl=cv.getContext('webgl',{preserveDrawingBuffer:true,antialias:false})||cv
 let prog,U={},tex;
 function setupGL(){
   const vs='attribute vec2 p;varying vec2 uv;void main(){uv=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}';
-  const fs=`precision mediump float;varying vec2 uv;uniform sampler2D t;uniform vec2 px;uniform float br,ct,sa,wm,sm,vg;
+  const fs=`precision mediump float;varying vec2 uv;uniform sampler2D t;uniform vec2 px;uniform float br,ct,sa,wm,sm,vg,dt;uniform vec2 mc,mr;
   void main(){vec3 c=texture2D(t,uv).rgb;
+   /* clarear dentes: só dentro da boca (achada pelo detector de rosto), em tons claros e pouco saturados */
+   if(dt>0.&&mr.x>0.){vec2 e=(uv-mc)/mr;float inside=1.-smoothstep(.55,1.,dot(e,e));
+    float mx=max(c.r,max(c.g,c.b)),mn=min(c.r,min(c.g,c.b)),sat=mx-mn,lu=dot(c,vec3(.299,.587,.114));
+    float m=inside*smoothstep(.22,.45,lu)*(1.-smoothstep(.16,.32,sat));
+    vec3 w=vec3(lu)+(c-vec3(lu))*.3;w+=(vec3(1.)-w)*.38;w.b+=.02;
+    c=mix(c,w,clamp(m*dt*1.2,0.,1.));}
    if(sm>0.){vec3 s=c;float w=1.;
     for(int i=0;i<16;i++){float a=float(i)*.3927;float r=mod(float(i),2.)<.5?5.:10.;
      vec3 q=texture2D(t,uv+vec2(cos(a),sin(a))*r*px).rgb;float k=exp(-dot(q-c,q-c)*60.);s+=q*k;w+=k;}
@@ -263,10 +281,35 @@ function setupGL(){
   prog=gl.createProgram();gl.attachShader(prog,sh(gl.VERTEX_SHADER,vs));gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(prog);gl.useProgram(prog);
   const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
   const loc=gl.getAttribLocation(prog,'p');gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
-  ['t','px','br','ct','sa','wm','sm','vg'].forEach(n=>U[n]=gl.getUniformLocation(prog,n));
+  ['t','px','br','ct','sa','wm','sm','vg','dt','mc','mr'].forEach(n=>U[n]=gl.getUniformLocation(prog,n));
   tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
   [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T].forEach(p=>gl.texParameteri(gl.TEXTURE_2D,p,gl.CLAMP_TO_EDGE));
   [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER].forEach(p=>gl.texParameteri(gl.TEXTURE_2D,p,gl.LINEAR));
+}
+/* ---------- detector de boca (MediaPipe, carrega só quando "Dentes" liga) ---------- */
+const MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const LIPS=[78,95,88,178,87,14,317,402,318,324,308,415,310,311,312,13,82,81,80,191];
+const mouth={on:false,x:.5,y:.6,rx:0,ry:0,lost:0};
+let lmk=null,lmkLoading=false,lmkT=0;
+async function loadLmk(){
+  if(lmk||lmkLoading)return;lmkLoading=true;$('teethV').textContent='carregando…';
+  try{
+    const {FaceLandmarker,FilesetResolver}=await import(MP+'/vision_bundle.mjs');
+    const fsr=await FilesetResolver.forVisionTasks(MP+'/wasm');
+    const opt=d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:d},runningMode:'VIDEO',numFaces:1});
+    try{lmk=await FaceLandmarker.createFromOptions(fsr,opt('GPU'))}catch(e){lmk=await FaceLandmarker.createFromOptions(fsr,opt('CPU'))}
+  }catch(e){$('teethV').textContent='sem internet para carregar';lmkLoading=false;return}
+  lmkLoading=false;paintTeeth();
+}
+function trackMouth(){
+  if(!lmk){loadLmk();return}
+  const now=performance.now();if(now-lmkT<50)return;lmkT=now;   // ~20 vezes por segundo
+  let r;try{r=lmk.detectForVideo(vid,now)}catch(e){return}
+  const p=r?.faceLandmarks?.[0];
+  if(!p){if(++mouth.lost>6)mouth.on=false;return}
+  let x0=1,x1=0,y0=1,y1=0;for(const i of LIPS){const q=p[i];x0=Math.min(x0,q.x);x1=Math.max(x1,q.x);y0=Math.min(y0,q.y);y1=Math.max(y1,q.y)}
+  const k=mouth.on?.5:1,cx=(x0+x1)/2,cy=(y0+y1)/2,rx=(x1-x0)/2*1.15,ry=Math.max((y1-y0)/2*1.3,.004);
+  mouth.x+=(cx-mouth.x)*k;mouth.y+=(cy-mouth.y)*k;mouth.rx+=(rx-mouth.rx)*k;mouth.ry+=(ry-mouth.ry)*k;mouth.on=true;mouth.lost=0;
 }
 let loopOn=false;
 function draw(){
@@ -278,6 +321,9 @@ function draw(){
     const sc=Math.max(1,Math.min(cv.width,cv.height)/1080);
     gl.uniform1i(U.t,0);gl.uniform2f(U.px,sc/cv.width,sc/cv.height);
     for(const[k]of KNOBS)gl.uniform1f(U[k],F[k]);
+    gl.uniform1f(U.dt,S.teeth||0);
+    if(S.teeth)trackMouth();
+    gl.uniform2f(U.mc,mouth.x,mouth.y);gl.uniform2f(U.mr,mouth.on?mouth.rx:0,mouth.ry);
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
   }
   requestAnimationFrame(draw);
@@ -465,6 +511,9 @@ $('share').addEventListener('click',async()=>{
 });
 $('dl').addEventListener('click',()=>{if(!lastBlob)return;const a=document.createElement('a');a.href=$('out').src;a.download=lastName;document.body.append(a);a.click();a.remove()});
 $('again').addEventListener('click',()=>{$('out').pause();segs=[];pos=0;apply();show('cam')});
+/* Voltar: volta para a câmera com os trechos guardados (dá para continuar, desfazer ou concluir de novo) */
+$('revBack').addEventListener('click',()=>{$('out').pause();show('cam')});
+$('revHome').addEventListener('click',()=>{$('out').pause();segs=[];pos=0;setScroll(false);stopCam();show('home')});
 
 /* ---------- navegação ---------- */
 function show(id){
