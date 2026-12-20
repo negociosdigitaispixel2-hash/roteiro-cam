@@ -68,6 +68,11 @@ select{min-height:44px;border:0;border-radius:22px;background:rgba(255,255,255,.
 #rec{width:78px;height:78px;border-radius:50%;background:transparent;border:5px solid #fff;padding:0;display:grid;place-items:center}
 #rec::before{content:"";width:58px;height:58px;border-radius:50%;background:var(--red);transition:all .2s}
 #rec.on::before{width:30px;height:30px;border-radius:7px}
+#cam.recording #ctrl>span{visibility:hidden}
+#segInfo{margin:8px 0 0;text-align:center;font-size:13px;color:#ddd}
+#merge{position:absolute;inset:0;display:grid;place-content:center;gap:14px;padding:30px;text-align:center;background:rgba(0,0,0,.85)}
+#merge .track{width:240px;height:8px;border-radius:4px;background:#333;overflow:hidden;margin:0 auto}
+#merge .fill{height:100%;width:0;background:var(--red)}
 .panel{position:absolute;left:0;right:0;bottom:0;background:var(--panel);border-radius:20px 20px 0 0;padding:16px 18px calc(var(--sb) + 18px);display:grid;gap:10px;max-height:70vh;overflow-y:auto}
 .panel h2{margin:0;font-size:18px;display:flex;justify-content:space-between;align-items:center}
 .panel label{display:grid;gap:2px;font-size:14px;color:var(--dim)}
@@ -126,10 +131,11 @@ input[type=range]{width:100%;accent-color:var(--red);height:30px}
     </div>
     <div id="chips"></div>
     <div id="ctrl">
-      <button id="adjBtn">Ajustar</button>
+      <span><button id="adjBtn">Ajustar</button><button id="undoBtn" hidden>↶ Desfazer</button></span>
       <button id="rec" aria-label="Gravar"></button>
-      <button id="textBtn">▶ Texto</button>
+      <span><button id="textBtn">▶ Texto</button><button id="doneBtn" class="red" hidden>✓ Concluir</button></span>
     </div>
+    <p id="segInfo" hidden></p>
   </div>
 
   <div id="adj" class="panel" hidden>
@@ -152,6 +158,12 @@ input[type=range]{width:100%;accent-color:var(--red);height:30px}
 
   <div id="count" hidden></div>
   <div id="msg" hidden><p id="msgT"></p></div>
+  <div id="merge" hidden>
+    <b id="mergeT">Juntando os trechos…</b>
+    <div class="track"><div class="fill" id="mergeF"></div></div>
+    <p class="note" id="mergeN">Deixe a tela ligada. Leva o tempo do vídeo.</p>
+    <button id="mergeAlt" hidden>Salvar os trechos separados</button>
+  </div>
 </section>
 
 <section id="review" class="screen" hidden>
@@ -315,47 +327,134 @@ band.addEventListener('pointerdown',e=>{drag={y:e.clientY,p:pos,m:false}});
 band.addEventListener('pointermove',e=>{if(!drag)return;const dy=e.clientY-drag.y;if(Math.abs(dy)>8)drag.m=true;if(drag.m){pos=Math.max(0,drag.p-dy);apply()}});
 band.addEventListener('pointerup',()=>{if(drag&&!drag.m)setScroll(!scrolling);drag=null});
 
-/* ---------- gravação ---------- */
-let rec=null,chunks=[],t0=0,tInt=0,cInt=0,lastBlob=null,lastName='';
+/* ---------- gravação em trechos ----------
+   Botão vermelho: grava / pausa (texto pausa junto). Pausado: Desfazer apaga o último
+   trecho e volta o texto para onde ele começou; Concluir junta tudo num vídeo só. */
+let rec=null,segs=[],segT0=0,segPos0=0,tInt=0,cInt=0,lastBlob=null,lastName='',wantDone=false;
 const mime=['video/mp4;codecs=avc1,mp4a.40.2','video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m))||'';
 const fmt=s=>String(Math.floor(s/60)).padStart(2,'0')+':'+String(Math.floor(s%60)).padStart(2,'0');
-function beginRec(){
+const total=()=>segs.reduce((a,s)=>a+s.dur,0)+(rec?(performance.now()-segT0)/1000:0);
+function makeRec(stream,bps){
+  try{return new MediaRecorder(stream,{mimeType:mime||undefined,videoBitsPerSecond:bps,audioBitsPerSecond:192e3})}
+  catch(e){return new MediaRecorder(stream)}
+}
+function paintCtrl(){
+  const on=!!rec,has=segs.length>0;
+  $('cam').classList.toggle('recording',on||!!cInt);
+  $('rec').classList.toggle('on',on||!!cInt);
+  $('rec').setAttribute('aria-label',on?'Pausar':has?'Continuar gravando':'Gravar');
+  $('adjBtn').hidden=has;$('undoBtn').hidden=!has;
+  $('textBtn').hidden=has;$('doneBtn').hidden=!has;
+  $('timer').classList.toggle('rec',on);
+  $('timer').textContent=fmt(total());
+  const si=$('segInfo');si.hidden=!has||on;
+  si.textContent=segs.length+(segs.length>1?' trechos':' trecho')+' · toque no vermelho para continuar';
+}
+function beginSeg(){
   const out=cv.captureStream(30);
   audio?.getAudioTracks().forEach(t=>out.addTrack(t));
-  chunks=[];
-  try{rec=new MediaRecorder(out,{mimeType:mime||undefined,videoBitsPerSecond:S.hd4k?30e6:12e6,audioBitsPerSecond:192e3})}
-  catch(e){rec=new MediaRecorder(out)}
-  rec.ondataavailable=e=>e.data.size&&chunks.push(e.data);
-  rec.onstop=finish;
-  rec.start(1000);
-  t0=performance.now();$('timer').classList.add('rec');
-  tInt=setInterval(()=>$('timer').textContent=fmt((performance.now()-t0)/1000),250);
-  $('rec').classList.add('on');
-  pos=0;apply();setScroll(true);
+  const ch=[];
+  rec=makeRec(out,S.hd4k?30e6:12e6);
+  rec.ondataavailable=e=>e.data.size&&ch.push(e.data);
+  const pos0=segPos0=pos;
+  rec.onstop=()=>{
+    const type=(rec.mimeType||mime||'video/mp4').split(';')[0];
+    segs.push({blob:new Blob(ch,{type}),type,dur:(performance.now()-segT0)/1000,pos0});
+    out.getVideoTracks().forEach(t=>t.stop());
+    rec=null;clearInterval(tInt);paintCtrl();
+    if(wantDone){wantDone=false;finishAll()}
+  };
+  rec.start(1000);segT0=performance.now();
+  clearInterval(tInt);tInt=setInterval(()=>$('timer').textContent=fmt(total()),250);
+  setScroll(true);paintCtrl();
 }
-function startRec(){
-  if(rec||cInt)return;
+function recTap(){
+  if(cInt){clearInterval(cInt);cInt=0;$('count').hidden=true;paintCtrl();return}
+  if(rec){setScroll(false);rec.stop();return}                 // pausa
   ['adj','sets'].forEach(p=>$(p).hidden=true);
-  let n=S.countdown;if(!n)return beginRec();
-  const c=$('count');c.hidden=false;c.textContent=n;$('rec').classList.add('on');
-  cInt=setInterval(()=>{n--;if(n<=0){clearInterval(cInt);cInt=0;c.hidden=true;beginRec()}else c.textContent=n},1000);
+  if(segs.length){beginSeg();return}                            // continua de onde parou
+  pos=0;apply();
+  let n=S.countdown;if(!n)return beginSeg();
+  const c=$('count');c.hidden=false;c.textContent=n;
+  cInt=setInterval(()=>{n--;if(n<=0){clearInterval(cInt);cInt=0;c.hidden=true;beginSeg()}else c.textContent=n},1000);
+  paintCtrl();
 }
-function stopRec(){
-  if(cInt){clearInterval(cInt);cInt=0;$('count').hidden=true;$('rec').classList.remove('on');return}
-  if(!rec)return;rec.stop();
-}
-function finish(){
-  clearInterval(tInt);$('timer').classList.remove('rec');$('rec').classList.remove('on');setScroll(false);
-  const type=(rec.mimeType||mime||'video/mp4').split(';')[0];rec=null;
-  lastBlob=new Blob(chunks,{type});
+$('rec').addEventListener('click',recTap);
+$('undoBtn').addEventListener('click',()=>{
+  if(rec||!segs.length)return;
+  const s=segs.pop();pos=s.pos0;apply();paintCtrl();
+  $('undoBtn').textContent='Trecho apagado';setTimeout(()=>$('undoBtn').textContent='↶ Desfazer',1200);
+});
+$('doneBtn').addEventListener('click',()=>{
+  if(rec){wantDone=true;setScroll(false);rec.stop();return}
+  if(segs.length)finishAll();
+});
+
+function nameFor(type,extra){
   const d=new Date(),p=n=>String(n).padStart(2,'0');
-  lastName='roteirocam-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds())+(type.includes('webm')?'.webm':'.mp4');
-  const o=$('out');if(o.src)URL.revokeObjectURL(o.src);o.src=URL.createObjectURL(lastBlob);
-  $('info').textContent=cv.width+'×'+cv.height+' · '+(lastBlob.size/1048576).toFixed(1)+' MB · '+$('timer').textContent;
-  $('timer').textContent='00:00';
+  return 'roteirocam-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds())+(extra||'')+(type.includes('webm')?'.webm':'.mp4');
+}
+function toReview(blob){
+  lastBlob=blob;lastName=nameFor(blob.type);
+  const o=$('out');if(o.src)URL.revokeObjectURL(o.src);o.src=URL.createObjectURL(blob);
+  $('info').textContent=(blob.size/1048576).toFixed(1)+' MB · '+fmt(segs.reduce((a,s)=>a+s.dur,0))+(segs.length>1?' · '+segs.length+' trechos juntos':'');
+  $('merge').hidden=true;
   show('review');
 }
-$('rec').addEventListener('click',()=>rec||cInt?stopRec():startRec());
+/* Junta os trechos tocando um depois do outro num canvas e gravando de novo.
+   O AudioContext e o primeiro play() nascem no toque de Concluir, como o iPhone exige. */
+let mv=null,mac=null,mdest=null;
+function finishAll(){
+  if(segs.length===1)return toReview(segs[0].blob);
+  $('merge').hidden=false;$('mergeAlt').hidden=true;$('mergeF').style.width='0';
+  $('mergeT').textContent='Juntando '+segs.length+' trechos…';$('mergeN').textContent='Deixe a tela ligada. Leva o tempo do vídeo.';
+  try{
+    if(!mv){
+      mv=document.createElement('video');mv.playsInline=true;mv.setAttribute('playsinline','');
+      mac=new (window.AudioContext||window.webkitAudioContext)();
+      mac.createMediaElementSource(mv).connect(mdest=mac.createMediaStreamDestination());
+    }
+    mac.resume();
+    mv.src=URL.createObjectURL(segs[0].blob);mv.play().catch(()=>{});
+  }catch(e){}
+  mergeRun().then(toReview,err=>{
+    $('mergeT').textContent='Não consegui juntar os trechos neste aparelho.';
+    $('mergeN').textContent='Você pode salvar cada trecho e juntar depois.';
+    $('mergeAlt').hidden=false;
+  });
+}
+async function mergeRun(){
+  if(!mv||!mdest)throw new Error('sem player');
+  const wait=(el,ev)=>new Promise((ok,no)=>{const f=()=>{el.removeEventListener(ev,f);el.removeEventListener('error',g);ok()},g=()=>{el.removeEventListener(ev,f);no(new Error('erro no trecho'))};el.addEventListener(ev,f);el.addEventListener('error',g)});
+  if(mv.readyState<2)await wait(mv,'loadeddata');
+  const mc=document.createElement('canvas');mc.width=mv.videoWidth||cv.width;mc.height=mv.videoHeight||cv.height;
+  const ctx=mc.getContext('2d');
+  const out=mc.captureStream(30);mdest.stream.getAudioTracks().forEach(t=>out.addTrack(t));
+  const r=makeRec(out,S.hd4k?35e6:14e6),ch=[];r.ondataavailable=e=>e.data.size&&ch.push(e.data);
+  const all=segs.reduce((a,s)=>a+s.dur,0);let done=0,live=true;
+  const paint=()=>{if(!live)return;if(mv.readyState>=2){
+      const vw=mv.videoWidth,vh=mv.videoHeight,k=Math.max(mc.width/vw,mc.height/vh);
+      ctx.drawImage(mv,(mc.width-vw*k)/2,(mc.height-vh*k)/2,vw*k,vh*k)}
+    $('mergeF').style.width=Math.min(100,(done+(mv.currentTime||0))/all*100)+'%';
+    requestAnimationFrame(paint)};
+  mv.pause();mv.currentTime=0;paint();
+  r.start(1000);
+  for(let i=0;i<segs.length;i++){
+    if(i>0){r.pause();mv.src=URL.createObjectURL(segs[i].blob);await wait(mv,'loadeddata');}
+    const ended=wait(mv,'ended');
+    await mv.play();if(r.state==='paused')r.resume();
+    await ended;done+=segs[i].dur;
+  }
+  live=false;
+  const stopped=new Promise(ok=>r.onstop=ok);r.stop();await stopped;
+  out.getVideoTracks().forEach(t=>t.stop());
+  return new Blob(ch,{type:(r.mimeType||mime||'video/mp4').split(';')[0]});
+}
+$('mergeAlt').addEventListener('click',async()=>{
+  const files=segs.map((s,i)=>new File([s.blob],nameFor(s.type,'-trecho'+(i+1)),{type:s.type}));
+  try{if(navigator.canShare&&navigator.canShare({files})){await navigator.share({files});return}}catch(e){if(e.name==='AbortError')return}
+  files.forEach(f=>{const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;document.body.append(a);a.click();a.remove()});
+});
 
 /* ---------- revisão ---------- */
 $('share').addEventListener('click',async()=>{
@@ -365,20 +464,22 @@ $('share').addEventListener('click',async()=>{
   $('dl').click();
 });
 $('dl').addEventListener('click',()=>{if(!lastBlob)return;const a=document.createElement('a');a.href=$('out').src;a.download=lastName;document.body.append(a);a.click();a.remove()});
-$('again').addEventListener('click',()=>{$('out').pause();show('cam')});
+$('again').addEventListener('click',()=>{$('out').pause();segs=[];pos=0;apply();show('cam')});
 
 /* ---------- navegação ---------- */
 function show(id){
   ['home','cam','review'].forEach(s=>$(s).hidden=s!==id);
   if(id==='cam'){
     pt.textContent=ta.value.trim()||'Cole o seu roteiro na tela inicial.';wTot=Math.max(1,words(pt.textContent));
-    paintChips();paintSliders();paintSets();
+    paintChips();paintSliders();paintSets();paintCtrl();
     if(!stream)startCam();
     if(!loopOn){loopOn=true;requestAnimationFrame(draw)}
   }
 }
 $('open').addEventListener('click',()=>{pos=0;show('cam')});
-$('close').addEventListener('click',()=>{if(rec)return;setScroll(false);stopCam();show('home')});
+$('close').addEventListener('click',()=>{if(rec)return;
+  if(segs.length&&!confirm('Sair e apagar os '+segs.length+' trechos gravados?'))return;
+  segs=[];setScroll(false);stopCam();show('home')});
 $('flipcam').addEventListener('click',()=>{if(rec)return;S.facing=S.facing==='user'?'environment':'user';saveS();startCam()});
 $('adjBtn').addEventListener('click',()=>{$('sets').hidden=true;$('adj').hidden=!$('adj').hidden});
 $('setsBtn').addEventListener('click',()=>{$('adj').hidden=true;$('sets').hidden=!$('sets').hidden});
