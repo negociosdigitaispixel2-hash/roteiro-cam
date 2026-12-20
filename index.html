@@ -53,6 +53,12 @@ select{min-height:44px;border:0;border-radius:22px;background:rgba(255,255,255,.
 #timer{background:rgba(0,0,0,.55);border-radius:14px;padding:4px 12px;font-variant-numeric:tabular-nums;font-weight:700}
 #timer.rec::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--red);margin-right:8px;vertical-align:1px}
 #bottom{position:absolute;left:0;right:0;bottom:0;padding:10px 0 calc(var(--sb) + 14px);background:linear-gradient(transparent,rgba(0,0,0,.7) 35%)}
+#spd{display:flex;align-items:center;justify-content:center;gap:6px;margin:0 auto 10px;width:max-content;background:rgba(0,0,0,.55);border-radius:28px;padding:4px}
+#spd button{width:52px;height:48px;font-size:26px;line-height:1;padding:0;background:rgba(255,255,255,.16)}
+#spd button:active{background:var(--red)}
+#spd span{display:grid;text-align:center;min-width:92px;line-height:1.1}
+#spd b{font-size:22px;font-variant-numeric:tabular-nums}
+#spd small{font-size:11px;color:var(--dim)}
 #chips{display:flex;gap:8px;overflow-x:auto;padding:4px 12px 12px;scroll-snap-type:x mandatory;scrollbar-width:none}
 #chips::-webkit-scrollbar{display:none}
 #chips button{flex:none;scroll-snap-align:start;min-height:38px;font-size:14px;background:rgba(0,0,0,.5);border:1px solid rgba(255,255,255,.25)}
@@ -113,6 +119,11 @@ input[type=range]{width:100%;accent-color:var(--red);height:30px}
     </span>
   </div>
   <div id="bottom">
+    <div id="spd" aria-label="Velocidade do texto">
+      <button id="sMinus" aria-label="Mais devagar">−</button>
+      <span><b id="sVal"></b><small>palavras/min</small></span>
+      <button id="sPlus" aria-label="Mais rápido">+</button>
+    </div>
     <div id="chips"></div>
     <div id="ctrl">
       <button id="adjBtn">Ajustar</button>
@@ -210,7 +221,13 @@ $('clear').addEventListener('click',()=>{ta.value='';store.set('draft','');stats
 
 /* ---------- painel de texto ---------- */
 const RNG=['speed','size','bandH','op','countdown'],CHK=['flipText','mirror','hd4k'];
-function paintSets(){RNG.forEach(k=>{$(k).value=S[k];$(k+'V').textContent=S[k]});CHK.forEach(k=>$(k).checked=S[k]);layoutText()}
+function paintSets(){RNG.forEach(k=>{$(k).value=S[k];$(k+'V').textContent=S[k]});CHK.forEach(k=>$(k).checked=S[k]);$('sVal').textContent=S.speed;layoutText()}
+/* velocidade ao vivo: muda na hora, mesmo gravando; segurar o botão repete */
+function bumpSpeed(d){S.speed=Math.min(260,Math.max(60,S.speed+d));saveS();$('speed').value=S.speed;$('speedV').textContent=S.speed;$('sVal').textContent=S.speed;stats()}
+[['sMinus',-5],['sPlus',5]].forEach(([id,d])=>{let h=0,r=0;const stop=()=>{clearTimeout(h);clearInterval(r)};
+  $(id).addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();bumpSpeed(d);h=setTimeout(()=>r=setInterval(()=>bumpSpeed(d),120),400)});
+  ['pointerup','pointerleave','pointercancel'].forEach(x=>$(id).addEventListener(x,stop));
+  $(id).addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();bumpSpeed(d)}})});
 RNG.forEach(k=>$(k).addEventListener('input',e=>{S[k]=+e.target.value;saveS();paintSets();stats()}));
 CHK.forEach(k=>$(k).addEventListener('change',e=>{S[k]=e.target.checked;saveS();paintSets();if(k==='hd4k'&&stream)startCam()}));
 
