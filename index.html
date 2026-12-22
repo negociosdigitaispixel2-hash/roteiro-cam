@@ -42,6 +42,15 @@ select{min-height:44px;border:0;border-radius:22px;background:rgba(255,255,255,.
 #view{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 #cam.mirror #view{transform:scaleX(-1)}
 #src{position:absolute;width:2px;height:2px;opacity:0;pointer-events:none}
+/* sem filtro: mostra e grava a própria imagem da câmera, sem passar pelo canvas */
+#cam.raw #src{inset:0;width:100%;height:100%;object-fit:cover;opacity:1}
+#cam.raw #view{visibility:hidden}
+#cam.raw.mirror #src{transform:scaleX(-1)}
+#qual{margin:0 auto 8px;width:max-content;max-width:94%;background:rgba(0,0,0,.55);border-radius:12px;padding:3px 10px;font-size:12px;color:#ddd;text-align:center;font-variant-numeric:tabular-nums}
+#qualDet{white-space:pre-line}
+.sep{display:block;margin:.9em 0 .35em;font-size:max(13px,.48em);letter-spacing:.12em;color:var(--red);text-shadow:none;border-top:2px solid var(--red);padding-top:.35em;font-weight:800}
+.sep:first-child{margin-top:0}
+#toast{background:#1d2a1d;border:1px solid #2f5d2f;border-radius:12px;padding:10px 12px;font-size:14px;margin:0}
 #band{position:absolute;left:0;right:0;top:0;overflow:hidden;background:rgba(0,0,0,var(--op,.45));border-bottom:1px solid rgba(255,255,255,.08)}
 #ptext{white-space:pre-wrap;font-weight:700;line-height:1.3;text-align:center;padding-left:6%;padding-right:6%;text-shadow:0 2px 6px rgba(0,0,0,.6)}
 #band.flip #ptext{transform:scaleX(-1)}
@@ -100,10 +109,12 @@ input[type=range]{width:100%;accent-color:var(--red);height:30px}
   <div class="wrap">
     <h1>Roteiro <i>Cam</i></h1>
     <p class="sub">Cole o roteiro, abra a câmera e grave lendo o texto que rola na tela.</p>
-    <textarea id="script" placeholder="Cole aqui o seu roteiro..."></textarea>
+    <p id="toast" role="status" hidden></p>
+    <textarea id="script" placeholder="Cole aqui o seu roteiro ou a copy (GANCHO 1:, GANCHO 2:, GANCHO 3:, CORPO:)..."></textarea>
     <div class="row stat" id="stats"></div>
     <div class="row">
       <select id="saved" aria-label="Roteiros salvos"></select>
+      <button id="paste">Colar copy</button>
       <button id="save">Salvar</button>
       <button id="del">Apagar</button>
       <button id="clear">Limpar</button>
@@ -132,6 +143,7 @@ input[type=range]{width:100%;accent-color:var(--red);height:30px}
       <span><b id="sVal"></b><small>palavras/min</small></span>
       <button id="sPlus" aria-label="Mais rápido">+</button>
     </div>
+    <p id="qual" aria-live="polite"></p>
     <div id="chips"></div>
     <div id="ctrl">
       <span><button id="adjBtn">Ajustar</button><button id="undoBtn" hidden>↶ Desfazer</button></span>
@@ -157,7 +169,12 @@ input[type=range]{width:100%;accent-color:var(--red);height:30px}
     <label>Contagem antes de gravar: <b><span id="countdownV"></span> s</b><input type="range" id="countdown" min="0" max="5" step="1"></label>
     <label class="chk"><input type="checkbox" id="flipText"> Espelhar o texto</label>
     <label class="chk"><input type="checkbox" id="mirror"> Espelhar a imagem na tela (o vídeo sai normal)</label>
-    <label class="chk"><input type="checkbox" id="hd4k"> Gravar em 4K quando der</label>
+    <h2>Qualidade</h2>
+    <label class="chk"><input type="checkbox" id="raw"> Sem filtro (qualidade máxima): grava direto da câmera</label>
+    <label class="chk"><input type="checkbox" id="q4k"> Pedir 4K (desligue se o aparelho esquentar)</label>
+    <label class="chk"><input type="checkbox" id="fps60"> Pedir 60 quadros por segundo</label>
+    <label class="chk" id="hevcRow" hidden><input type="checkbox" id="hevc"> Formato HEVC (arquivo menor, mesma imagem)</label>
+    <p class="note" id="qualDet"></p>
   </div>
 
   <div id="count" hidden></div>
@@ -179,6 +196,7 @@ input[type=range]{width:100%;accent-color:var(--red);height:30px}
   <div class="acts">
     <button class="red" id="share">Salvar no celular</button>
     <button id="dl">Baixar arquivo</button>
+    <button id="segsBtn" hidden>Salvar os trechos originais</button>
     <button id="again">Gravar de novo</button>
     <p id="info"></p>
   </div>
@@ -190,7 +208,8 @@ const $=i=>document.getElementById(i);
 const store={get(k,d){try{const v=localStorage.getItem('rc_'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('rc_'+k,JSON.stringify(v))}catch(e){}}};
 
 /* ---------- ajustes ---------- */
-const defs={speed:130,size:30,bandH:38,op:45,countdown:3,flipText:false,mirror:true,hd4k:false,filter:'natural',facing:'user'};
+/* raw, q4k e fps60 são chaves novas: quem já usava o app também começa na qualidade máxima */
+const defs={speed:130,size:30,bandH:38,op:45,countdown:3,flipText:false,mirror:true,raw:true,q4k:true,fps60:true,hevc:false,filter:'natural',facing:'user'};
 const S=Object.assign({},defs,store.get('settings',{}));
 const saveS=()=>store.set('settings',S);
 
@@ -210,18 +229,24 @@ const FILTERS=[
 const base=k=>Object.assign({br:0,ct:0,sa:0,wm:0,sm:0,vg:0},(FILTERS.find(f=>f[0]===k)||FILTERS[0])[2]);
 let F=Object.assign(base(S.filter),store.get('tweak',{}));
 
+/* O primeiro botão é "Sem filtro": a imagem vai direto da câmera para o arquivo.
+   Qualquer filtro, ajuste ou "Dentes" passa a imagem pelo canvas (mesma resolução da câmera). */
+function setRaw(on){if(rec)return false;S.raw=on;if(on)S.teeth=0;saveS();$('cam').classList.toggle('raw',on);paintChips();paintTeeth();if($('raw'))$('raw').checked=on;paintQual();return true}
 function paintChips(){
-  $('chips').innerHTML=FILTERS.map(f=>'<button data-f="'+f[0]+'" class="'+(f[0]===S.filter?'on':'')+'">'+f[1]+'</button>').join('');
+  $('chips').innerHTML='<button data-f="__raw" class="'+(S.raw?'on':'')+'">Sem filtro · máxima</button>'+
+    FILTERS.map(f=>'<button data-f="'+f[0]+'" class="'+(!S.raw&&f[0]===S.filter?'on':'')+'">'+f[1]+'</button>').join('');
 }
-$('chips').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;S.filter=b.dataset.f;saveS();F=base(S.filter);store.set('tweak',{});paintChips();paintSliders()});
+$('chips').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||rec)return;
+  if(b.dataset.f==='__raw'){setRaw(true);return}
+  S.filter=b.dataset.f;F=base(S.filter);store.set('tweak',{});setRaw(false);paintSliders()});
 /* clarear dentes fica à parte do filtro: trocar de filtro não desliga */
 function paintTeeth(){$('teeth').value=S.teeth||0;$('teethV').textContent=S.teeth?Math.round(S.teeth*100)+'%':'desligado';$('teethChip').classList.toggle('on',!!S.teeth)}
-$('teeth').addEventListener('input',e=>{S.teeth=+e.target.value;if(S.teeth)S.teethLast=S.teeth;saveS();paintTeeth()});
-$('teethChip').addEventListener('click',()=>{S.teeth=S.teeth?0:(S.teethLast||.6);saveS();paintTeeth()});
+$('teeth').addEventListener('input',e=>{if(rec)return;S.teeth=+e.target.value;if(S.teeth){S.teethLast=S.teeth;if(S.raw)setRaw(false)}saveS();paintTeeth()});
+$('teethChip').addEventListener('click',()=>{if(rec)return;S.teeth=S.teeth?0:(S.teethLast||.6);if(S.teeth&&S.raw)setRaw(false);saveS();paintTeeth()});
 function paintSliders(){paintTeeth();
   $('sliders').innerHTML=KNOBS.map(([k,n,lo,hi])=>'<label>'+n+': <b id="v_'+k+'">'+Math.round(F[k]*100)+'</b><input type="range" id="k_'+k+'" min="'+lo+'" max="'+hi+'" step="0.01" value="'+F[k]+'"></label>').join('');
 }
-$('sliders').addEventListener('input',e=>{const k=e.target.id.slice(2);F[k]=+e.target.value;$('v_'+k).textContent=Math.round(F[k]*100);
+$('sliders').addEventListener('input',e=>{if(rec)return;if(S.raw)setRaw(false);const k=e.target.id.slice(2);F[k]=+e.target.value;$('v_'+k).textContent=Math.round(F[k]*100);
   const d={},b=base(S.filter);for(const[kk]of KNOBS)if(F[kk]!==b[kk])d[kk]=F[kk];store.set('tweak',d)});
 $('adjReset').addEventListener('click',()=>{F=base(S.filter);store.set('tweak',{});paintSliders()});
 
@@ -230,8 +255,91 @@ const SAMPLE='Oi! Esse é um texto de exemplo. Apague e cole o seu roteiro aqui.
 const ta=$('script');ta.value=store.get('draft',SAMPLE);
 let scripts=store.get('scripts',[]);
 const words=t=>(t.trim().match(/\S+/g)||[]).length;
-function stats(){const w=words(ta.value),s=Math.round(w/S.speed*60);
-  $('stats').innerHTML='<span><b>'+w+'</b> palavras · cerca de <b>'+Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+'</b> a '+S.speed+' palavras/min</span>'}
+/* ---------- copy com GANCHO 1/2/3 e CORPO ----------
+   Aceita "GANCHO 1:", "**Gancho 2:**", "## CORPO", "Corpo —" etc. no começo da linha.
+   O texto pode vir na mesma linha do rótulo ou nas linhas de baixo. */
+const LABEL=/^[\s>#*_•]*(gancho(?:\s*\d+)?|corpo)(?:\s*\([^)]*\))?[\s*_]*(?:[:：–—]+|$)[\s*_]*(.*)$/i;
+function parseCopy(t){
+  const secs=[];let cur={label:null,lines:[]};
+  for(const line of String(t).replace(/\r\n?/g,'\n').split('\n')){
+    const m=line.match(LABEL);
+    if(m){if(cur.label||cur.lines.join('').trim())secs.push(cur);
+      cur={label:m[1].replace(/\s+/g,' ').trim().toUpperCase().replace(/^GANCHO(\d)/,'GANCHO $1'),lines:m[2].trim()?[m[2].trim()]:[]}}
+    else cur.lines.push(line);
+  }
+  if(cur.label||cur.lines.join('').trim())secs.push(cur);
+  return secs.map(s=>({label:s.label,text:s.lines.join('\n').replace(/^\n+|\n+$/g,'').replace(/\n{3,}/g,'\n\n')}));
+}
+const bodyWords=t=>parseCopy(t).reduce((a,s)=>a+words(s.text),0);
+/* monta o texto do teleprompter com os rótulos como separadores; devolve as palavras faladas */
+function renderPrompt(t){
+  const secs=parseCopy(t);pt.textContent='';
+  if(!secs.some(s=>s.label)){pt.textContent=t;return words(t)}
+  for(const s of secs){
+    if(s.label){const d=document.createElement('span');d.className='sep';d.textContent=s.label;pt.append(d)}
+    pt.append(document.createTextNode(s.text+'\n'));
+  }
+  return bodyWords(t);
+}
+function copyKind(t){const ls=parseCopy(t).map(s=>s.label).filter(Boolean);if(!ls.length)return'';
+  const g=ls.filter(l=>l.startsWith('GANCHO')).length,c=ls.includes('CORPO');
+  return (g?g+(g>1?' ganchos':' gancho'):'')+(g&&c?' e ':'')+(c?'corpo':'')}
+function stats(){const w=bodyWords(ta.value),s=Math.round(w/S.speed*60),k=copyKind(ta.value);
+  $('stats').innerHTML='<span><b>'+w+'</b> palavras · cerca de <b>'+Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+'</b> a '+S.speed+' palavras/min'+(k?' · copy com <b>'+k+'</b>':'')+'</span>'}
+
+/* ---------- copy pelo link: ...#copy=TEXTO ----------
+   TEXTO pode ser: o texto normal (codificado para link), o texto em base64 (também a versão
+   com - e _), ou um JSON {"titulo","ganchos":[...],"corpo"} ou {"texto"}. Também vale ?copy= */
+function b64text(s){
+  s=s.replace(/-/g,'+').replace(/_/g,'/').replace(/\s/g,'');if(!/^[A-Za-z0-9+/]+=*$/.test(s)||s.length<8)throw 0;
+  while(s.length%4)s+='=';const bin=atob(s);
+  return new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(bin,c=>c.charCodeAt(0)));
+}
+function fromJSON(o){
+  if(typeof o==='string')return{text:o};
+  if(Array.isArray(o))return{text:o.map(String).join('\n\n')};
+  const title=o.titulo||o.title||o.produto||'';
+  const plain=o.texto||o.text||o.copy;if(typeof plain==='string')return{text:plain,title};
+  const g=Array.isArray(o.ganchos)?o.ganchos:Array.isArray(o.hooks)?o.hooks:[o.gancho1,o.gancho2,o.gancho3].filter(Boolean);
+  const parts=g.map((x,i)=>'GANCHO '+(i+1)+':\n'+String(x).trim());
+  const c=o.corpo||o.body;if(c)parts.push('CORPO:\n'+String(c).trim());
+  return{text:parts.join('\n\n'),title};
+}
+function decodeCopy(raw){
+  let s=raw;try{s=decodeURIComponent(raw)}catch(e){}
+  s=s.trim();
+  if(!/^[{\["]/.test(s)&&!/\s/.test(s)){try{s=b64text(s).trim()}catch(e){}}
+  if(/^[{\["]/.test(s)){try{return fromJSON(JSON.parse(s))}catch(e){}}
+  return{text:s};
+}
+function toast(t){const e=$('toast');e.textContent=t;e.hidden=!t;if(t)clearTimeout(toast.h),toast.h=setTimeout(()=>e.hidden=true,9000)}
+function loadCopy(text,title,from){
+  text=String(text||'').trim();if(!text)return false;
+  ta.value=text;store.set('draft',text);stats();
+  if(!scripts.some(s=>s.text===text)){
+    const name=(title?title+' · ':'')+(parseCopy(text).find(s=>s.text)?.text||text).split(/\s+/).slice(0,6).join(' ')+'…';
+    scripts.unshift({name,text,at:Date.now()});store.set('scripts',scripts);paintSaved();
+  }
+  const k=copyKind(text);
+  toast('Copy recebida '+from+(k?': '+k:'')+'. Confira o texto e toque em Abrir câmera.');
+  return true;
+}
+function takeCopyFromUrl(){
+  const m=location.hash.match(/[#&]copy=([^&]*)/)||location.search.match(/[?&]copy=([^&]*)/);
+  if(!m)return;
+  const c=decodeCopy(m[1]);
+  if(loadCopy(c.text,c.title,'pelo link')){
+    try{history.replaceState(null,'',location.pathname)}catch(e){}   // tira do endereço para não sobrescrever de novo
+    if(!$('home').hidden)scrollTo(0,0);
+  }
+}
+$('paste').addEventListener('click',async()=>{
+  try{const t=await navigator.clipboard.readText();
+    if(!t.trim()){toast('A área de transferência está vazia. Copie a copy no PIXEL e toque de novo.');return}
+    const m=t.trim().match(/[#&?]copy=([^&\s]*)/);   // colou um link? lê a copy de dentro dele
+    const c=m?decodeCopy(m[1]):{text:t};loadCopy(c.text,c.title,'da área de transferência');
+  }catch(e){ta.focus();toast('O aparelho não deixou ler a área de transferência. Toque no campo de texto, segure e escolha Colar.')}
+});
 ta.addEventListener('input',()=>{store.set('draft',ta.value);stats()});
 function paintSaved(){const sel=$('saved');sel.textContent='';
   const o=document.createElement('option');o.value='';o.textContent=scripts.length?'Roteiros salvos ('+scripts.length+')':'Nenhum roteiro salvo';sel.append(o);
@@ -244,7 +352,7 @@ $('del').addEventListener('click',()=>{const v=$('saved').value;if(v==='')return
 $('clear').addEventListener('click',()=>{ta.value='';store.set('draft','');stats();ta.focus()});
 
 /* ---------- painel de texto ---------- */
-const RNG=['speed','size','bandH','op','countdown'],CHK=['flipText','mirror','hd4k'];
+const RNG=['speed','size','bandH','op','countdown'],CHK=['flipText','mirror','raw','q4k','fps60','hevc'];
 function paintSets(){RNG.forEach(k=>{$(k).value=S[k];$(k+'V').textContent=S[k]});CHK.forEach(k=>$(k).checked=S[k]);$('sVal').textContent=S.speed;layoutText()}
 /* velocidade ao vivo: muda na hora, mesmo gravando; segurar o botão repete */
 function bumpSpeed(d){S.speed=Math.min(260,Math.max(60,S.speed+d));saveS();$('speed').value=S.speed;$('speedV').textContent=S.speed;$('sVal').textContent=S.speed;stats()}
@@ -253,7 +361,10 @@ function bumpSpeed(d){S.speed=Math.min(260,Math.max(60,S.speed+d));saveS();$('sp
   ['pointerup','pointerleave','pointercancel'].forEach(x=>$(id).addEventListener(x,stop));
   $(id).addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();bumpSpeed(d)}})});
 RNG.forEach(k=>$(k).addEventListener('input',e=>{S[k]=+e.target.value;saveS();paintSets();stats()}));
-CHK.forEach(k=>$(k).addEventListener('change',e=>{S[k]=e.target.checked;saveS();paintSets();if(k==='hd4k'&&stream)startCam()}));
+CHK.forEach(k=>$(k).addEventListener('change',e=>{
+  if(rec){e.target.checked=S[k];return}
+  if(k==='raw'){setRaw(e.target.checked);return}
+  S[k]=e.target.checked;saveS();paintSets();paintQual();if((k==='q4k'||k==='fps60')&&stream)startCam()}));
 
 /* ---------- WebGL ---------- */
 const cv=$('view'),vid=$('src');
@@ -261,7 +372,13 @@ const gl=cv.getContext('webgl',{preserveDrawingBuffer:true,antialias:false})||cv
 let prog,U={},tex;
 function setupGL(){
   const vs='attribute vec2 p;varying vec2 uv;void main(){uv=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}';
-  const fs=`precision mediump float;varying vec2 uv;uniform sampler2D t;uniform vec2 px;uniform float br,ct,sa,wm,sm,vg,dt;uniform vec2 mc,mr;
+  /* precisão alta: com mediump a posição do pixel perde detalhe em 4K e a imagem fica borrada */
+  const fs=`#ifdef GL_FRAGMENT_PRECISION_HIGH
+  precision highp float;
+  #else
+  precision mediump float;
+  #endif
+  varying vec2 uv;uniform sampler2D t;uniform vec2 px;uniform float br,ct,sa,wm,sm,vg,dt;uniform vec2 mc,mr;
   void main(){vec3 c=texture2D(t,uv).rgb;
    /* clarear dentes: só dentro da boca (achada pelo detector de rosto), em tons claros e pouco saturados */
    if(dt>0.&&mr.x>0.){vec2 e=(uv-mc)/mr;float inside=1.-smoothstep(.55,1.,dot(e,e));
@@ -314,7 +431,7 @@ function trackMouth(){
 let loopOn=false;
 function draw(){
   if(!loopOn)return;
-  if(vid.readyState>=2&&vid.videoWidth){
+  if(gl&&!S.raw&&vid.readyState>=2&&vid.videoWidth){
     if(cv.width!==vid.videoWidth||cv.height!==vid.videoHeight){cv.width=vid.videoWidth;cv.height=vid.videoHeight}
     gl.viewport(0,0,cv.width,cv.height);
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,vid);
@@ -330,19 +447,80 @@ function draw(){
 }
 
 /* ---------- câmera ---------- */
-let stream=null,audio=null;
+/* Pede o máximo: 4K (3840x2160) a 60 quadros, no mínimo 30. Se o aparelho recusar, desce
+   um degrau por vez. Depois lê o que a câmera aceita (getCapabilities) e sobe até o teto.
+   O vertical (9:16) vem do celular em pé: o Safari entrega a imagem já girada. */
+let stream=null,audio=null,camGen=0,mfps=0;
+const AUDIO={echoCancellation:false,noiseSuppression:false,autoGainControl:false,sampleRate:{ideal:48000},sampleSize:{ideal:24}};
 function showMsg(t){$('msgT').textContent=t;$('msg').hidden=!t}
+const gum=c=>navigator.mediaDevices.getUserMedia(c);
+async function boost(t,W,H,fr){
+  if(!t?.getCapabilities||!t.applyConstraints)return;
+  let c,s;try{c=t.getCapabilities();s=t.getSettings()}catch(e){return}
+  const mw=c.width?.max||0,mh=c.height?.max||0,mf=c.frameRate?.max||0;
+  if(!mw||!mh)return;
+  const land=mw>=mh,tw=Math.min(land?W:H,mw),th=Math.min(land?H:W,mh),tf=Math.min(fr,mf||fr);
+  const long=Math.max(s.width||0,s.height||0);
+  if(long>=Math.max(tw,th)&&(s.frameRate||0)>=tf-1)return;          // já está no teto
+  const prev={width:{ideal:s.width},height:{ideal:s.height},frameRate:{ideal:s.frameRate}};
+  try{await t.applyConstraints({width:{ideal:tw},height:{ideal:th},frameRate:{ideal:tf,min:Math.min(30,tf)}})}
+  catch(e){try{await t.applyConstraints({width:{ideal:tw},height:{ideal:th},frameRate:{ideal:tf}})}catch(e2){return}}
+  /* se o teto for de foto (4:3) em vez de vídeo (16:9), volta para o que estava */
+  const n=t.getSettings(),r=Math.max(n.width,n.height)/Math.min(n.width,n.height);
+  if(!(r>1.7&&r<1.82)||Math.max(n.width,n.height)<long){try{await t.applyConstraints(prev)}catch(e){}}
+}
 async function startCam(){
   showMsg('');
   if(!navigator.mediaDevices?.getUserMedia){showMsg('Este navegador não libera a câmera. No iPhone, abra este endereço no Safari.');return}
-  stream?.getVideoTracks().forEach(t=>t.stop());
-  const hi=S.hd4k?{width:{ideal:3840},height:{ideal:2160}}:{width:{ideal:1920},height:{ideal:1080}};
-  try{
-    stream=await navigator.mediaDevices.getUserMedia({video:Object.assign({facingMode:S.facing,frameRate:{ideal:30}},hi),audio:false});
-    if(!audio){audio=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false})}
-  }catch(e){showMsg('Não consegui abrir a câmera ou o microfone ('+e.name+'). No iPhone: Ajustes › Safari › Câmera e Microfone › Permitir, depois recarregue a página.');return}
+  stream?.getVideoTracks().forEach(t=>t.stop());stream=null;
+  const gen=++camGen;
+  const W=S.q4k?3840:1920,H=S.q4k?2160:1080,fr=S.fps60?60:30;
+  const tries=[
+    {width:{ideal:W},height:{ideal:H},frameRate:{ideal:fr,min:30}},
+    {width:{ideal:W},height:{ideal:H},frameRate:{ideal:fr}},
+    {width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}},
+    {}];
+  let err=null,st=null;
+  for(const c of tries){try{st=await gum({video:Object.assign({facingMode:S.facing},c),audio:false});break}catch(e){err=e;if(e.name==='NotAllowedError')break}}
+  if(gen!==camGen){st?.getTracks().forEach(t=>t.stop());return}
+  if(!st){showMsg('Não consegui abrir a câmera ('+(err&&err.name)+'). No iPhone: Ajustes › Safari › Câmera › Permitir, depois recarregue a página.');return}
+  stream=st;
+  if(!audio||audio.getAudioTracks().every(t=>t.readyState==='ended')){
+    try{audio=await gum({audio:AUDIO,video:false})}
+    catch(e){try{audio=await gum({audio:true,video:false})}
+      catch(e2){showMsg('Não consegui abrir o microfone ('+e2.name+'). No iPhone: Ajustes › Safari › Microfone › Permitir, depois recarregue a página.');return}}
+  }
+  await boost(stream.getVideoTracks()[0],W,H,fr);
+  if(gen!==camGen)return;
   vid.srcObject=stream;try{await vid.play()}catch(e){}
   $('cam').classList.toggle('mirror',S.mirror&&S.facing==='user');
+  $('cam').classList.toggle('raw',!!S.raw);
+  countFps(gen);paintQual();
+}
+/* conta os quadros que realmente chegam da câmera, a cada segundo */
+function countFps(gen){
+  mfps=0;if(!vid.requestVideoFrameCallback)return;
+  let n=0,t0=0;
+  const cb=(now)=>{if(gen!==camGen)return;if(!t0)t0=now;n++;
+    if(now-t0>=1000){mfps=Math.round((n-1)*1000/(now-t0));n=1;t0=now;paintQual()}
+    vid.requestVideoFrameCallback(cb)};
+  vid.requestVideoFrameCallback(cb);
+}
+function camSet(){try{return stream?.getVideoTracks()[0]?.getSettings()||{}}catch(e){return{}}}
+function micSet(){try{return audio?.getAudioTracks()[0]?.getSettings()||{}}catch(e){return{}}}
+function curFps(){const f=Math.round(camSet().frameRate||0);return Math.min(60,Math.max(30,f||mfps||30))}
+function curSize(){const s=camSet();return{w:s.width||vid.videoWidth||0,h:s.height||vid.videoHeight||0}}
+/* bits por segundo pela resolução: 4K a 60 = 40 milhões; nunca menos de 20 milhões */
+function bitrate(){const{w,h}=curSize();return Math.round(Math.min(40e6,Math.max(20e6,w*h*curFps()*.12)))}
+function paintQual(){
+  const{w,h}=curSize(),q=$('qual');
+  if(!stream||!w){q.textContent='Abrindo a câmera…';return}
+  const f=mfps||Math.round(camSet().frameRate||0);
+  q.textContent=Math.min(w,h)+'×'+Math.max(w,h)+(f?' · '+f+' quadros/s':'')+' · '+(S.raw?'sem filtro (máxima)':'com filtro');
+  const m=micSet();
+  $('qualDet').textContent='Câmera agora: '+w+'×'+h+', '+(f||'?')+' quadros por segundo.\n'+
+    'Arquivo: '+fmtName(pickMime())+', cerca de '+Math.round(bitrate()/1e6)+' milhões de bits por segundo.\n'+
+    'Som: '+(m.sampleRate?Math.round(m.sampleRate/1000)+' mil amostras por segundo':'48 mil amostras por segundo (pedido)')+', sem cancelamento de eco nem redução de ruído.';
 }
 function stopCam(){loopOn=false;stream?.getTracks().forEach(t=>t.stop());audio?.getTracks().forEach(t=>t.stop());stream=audio=null}
 
@@ -377,12 +555,25 @@ band.addEventListener('pointerup',()=>{if(drag&&!drag.m)setScroll(!scrolling);dr
    Botão vermelho: grava / pausa (texto pausa junto). Pausado: Desfazer apaga o último
    trecho e volta o texto para onde ele começou; Concluir junta tudo num vídeo só. */
 let rec=null,segs=[],segT0=0,segPos0=0,tInt=0,cInt=0,lastBlob=null,lastName='',wantDone=false;
-const mime=['video/mp4;codecs=avc1,mp4a.40.2','video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m))||'';
+/* Formato: MP4 sempre que o Safari aceitar. H.264 é o padrão (abre em qualquer editor);
+   HEVC só se a pessoa ligar e o aparelho aceitar. */
+const ok=m=>{try{return !!window.MediaRecorder&&MediaRecorder.isTypeSupported(m)}catch(e){return false}};
+const H264=['video/mp4;codecs=avc1,mp4a.40.2','video/mp4;codecs=avc1','video/mp4'].filter(ok);
+const HEVC=['video/mp4;codecs=hvc1,mp4a.40.2','video/mp4;codecs=hev1,mp4a.40.2'].filter(ok);
+const WEBM=['video/webm;codecs=vp9,opus','video/webm'].filter(ok);
+$('hevcRow').hidden=!HEVC.length;
+const pickMime=()=>(S.hevc&&HEVC[0])||H264[0]||WEBM[0]||'';
+const fmtName=m=>!m?'formato do aparelho':/hvc1|hev1/.test(m)?'MP4 (HEVC)':/mp4/.test(m)?'MP4 (H.264)':'WEBM';
 const fmt=s=>String(Math.floor(s/60)).padStart(2,'0')+':'+String(Math.floor(s%60)).padStart(2,'0');
 const total=()=>segs.reduce((a,s)=>a+s.dur,0)+(rec?(performance.now()-segT0)/1000:0);
-function makeRec(stream,bps){
-  try{return new MediaRecorder(stream,{mimeType:mime||undefined,videoBitsPerSecond:bps,audioBitsPerSecond:192e3})}
-  catch(e){return new MediaRecorder(stream)}
+function makeRec(st,bps){
+  const o={videoBitsPerSecond:bps,audioBitsPerSecond:256e3};
+  for(const m of [pickMime(),...H264,...WEBM]){if(!m)continue;try{return new MediaRecorder(st,Object.assign({mimeType:m},o))}catch(e){}}
+  try{return new MediaRecorder(st,o)}catch(e){return new MediaRecorder(st)}
+}
+/* começa a gravar; se o formato escolhido falhar na hora, tenta o mais simples */
+function startRec(r,st,bps,mk){
+  try{r.start(1000);return r}catch(e){const r2=new MediaRecorder(st,{videoBitsPerSecond:bps});mk(r2);r2.start(1000);return r2}
 }
 function paintCtrl(){
   const on=!!rec,has=segs.length>0;
@@ -396,21 +587,25 @@ function paintCtrl(){
   const si=$('segInfo');si.hidden=!has||on;
   si.textContent=segs.length+(segs.length>1?' trechos':' trecho')+' · toque no vermelho para continuar';
 }
+/* Sem filtro: grava a própria trilha da câmera (nada de canvas, nada de reduzir).
+   Com filtro: grava o canvas, que tem exatamente a resolução da câmera, nos mesmos quadros por segundo. */
 function beginSeg(){
-  const out=cv.captureStream(30);
+  if(!stream){startCam();return}
+  const fps=curFps(),useCanvas=!S.raw&&!!gl;
+  const out=useCanvas?cv.captureStream(fps):new MediaStream(stream.getVideoTracks());
   audio?.getAudioTracks().forEach(t=>out.addTrack(t));
-  const ch=[];
-  rec=makeRec(out,S.hd4k?30e6:12e6);
-  rec.ondataavailable=e=>e.data.size&&ch.push(e.data);
+  const ch=[],bps=bitrate(),size=curSize();
+  const hook=r=>{r.ondataavailable=e=>e.data.size&&ch.push(e.data);r.onstop=done};
   const pos0=segPos0=pos;
-  rec.onstop=()=>{
-    const type=(rec.mimeType||mime||'video/mp4').split(';')[0];
-    segs.push({blob:new Blob(ch,{type}),type,dur:(performance.now()-segT0)/1000,pos0});
-    out.getVideoTracks().forEach(t=>t.stop());
+  const done=()=>{
+    const type=((rec&&rec.mimeType)||pickMime()||'video/mp4').split(';')[0];
+    segs.push({blob:new Blob(ch,{type}),type,dur:(performance.now()-segT0)/1000,pos0,fps,size,raw:!useCanvas});
+    if(useCanvas)out.getVideoTracks().forEach(t=>t.stop());   // a trilha da câmera continua viva
     rec=null;clearInterval(tInt);paintCtrl();
     if(wantDone){wantDone=false;finishAll()}
   };
-  rec.start(1000);segT0=performance.now();
+  const r0=makeRec(out,bps);hook(r0);
+  rec=startRec(r0,out,bps,hook);segT0=performance.now();
   clearInterval(tInt);tInt=setInterval(()=>$('timer').textContent=fmt(total()),250);
   setScroll(true);paintCtrl();
 }
@@ -443,7 +638,13 @@ function nameFor(type,extra){
 function toReview(blob){
   lastBlob=blob;lastName=nameFor(blob.type);
   const o=$('out');if(o.src)URL.revokeObjectURL(o.src);o.src=URL.createObjectURL(blob);
-  $('info').textContent=(blob.size/1048576).toFixed(1)+' MB · '+fmt(segs.reduce((a,s)=>a+s.dur,0))+(segs.length>1?' · '+segs.length+' trechos juntos':'');
+  const dur=segs.reduce((a,s)=>a+s.dur,0),many=segs.length>1;
+  const base=(blob.size/1048576).toFixed(1)+' MB · '+fmt(dur)+(many?' · '+segs.length+' trechos juntos':'');
+  $('info').textContent=base;
+  o.onloadedmetadata=()=>{if(o.videoWidth)$('info').textContent=base+' · '+Math.min(o.videoWidth,o.videoHeight)+'×'+Math.max(o.videoWidth,o.videoHeight)+
+    ' · '+segs[0].fps+' quadros/s · cerca de '+Math.round(blob.size*8/Math.max(1,dur)/1e6)+' milhões de bits/s'+
+    (many?'. Juntar regrava a imagem; para a qualidade máxima, salve os trechos originais.':'')};
+  $('segsBtn').hidden=!many;
   $('merge').hidden=true;
   show('review');
 }
@@ -475,8 +676,9 @@ async function mergeRun(){
   if(mv.readyState<2)await wait(mv,'loadeddata');
   const mc=document.createElement('canvas');mc.width=mv.videoWidth||cv.width;mc.height=mv.videoHeight||cv.height;
   const ctx=mc.getContext('2d');
-  const out=mc.captureStream(30);mdest.stream.getAudioTracks().forEach(t=>out.addTrack(t));
-  const r=makeRec(out,S.hd4k?35e6:14e6),ch=[];r.ondataavailable=e=>e.data.size&&ch.push(e.data);
+  const fps=segs[0].fps||30,bps=Math.round(Math.min(40e6,Math.max(20e6,mc.width*mc.height*fps*.12)));
+  const out=mc.captureStream(fps);mdest.stream.getAudioTracks().forEach(t=>out.addTrack(t));
+  const r=makeRec(out,bps),ch=[];r.ondataavailable=e=>e.data.size&&ch.push(e.data);
   const all=segs.reduce((a,s)=>a+s.dur,0);let done=0,live=true;
   const paint=()=>{if(!live)return;if(mv.readyState>=2){
       const vw=mv.videoWidth,vh=mv.videoHeight,k=Math.max(mc.width/vw,mc.height/vh);
@@ -494,13 +696,16 @@ async function mergeRun(){
   live=false;
   const stopped=new Promise(ok=>r.onstop=ok);r.stop();await stopped;
   out.getVideoTracks().forEach(t=>t.stop());
-  return new Blob(ch,{type:(r.mimeType||mime||'video/mp4').split(';')[0]});
+  return new Blob(ch,{type:(r.mimeType||pickMime()||'video/mp4').split(';')[0]});
 }
-$('mergeAlt').addEventListener('click',async()=>{
+/* trechos originais: os arquivos exatos que a câmera gravou, sem regravar nada */
+async function saveSegs(){
   const files=segs.map((s,i)=>new File([s.blob],nameFor(s.type,'-trecho'+(i+1)),{type:s.type}));
   try{if(navigator.canShare&&navigator.canShare({files})){await navigator.share({files});return}}catch(e){if(e.name==='AbortError')return}
   files.forEach(f=>{const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;document.body.append(a);a.click();a.remove()});
-});
+}
+$('mergeAlt').addEventListener('click',saveSegs);
+$('segsBtn').addEventListener('click',saveSegs);
 
 /* ---------- revisão ---------- */
 $('share').addEventListener('click',async()=>{
@@ -519,8 +724,9 @@ $('revHome').addEventListener('click',()=>{$('out').pause();segs=[];pos=0;setScr
 function show(id){
   ['home','cam','review'].forEach(s=>$(s).hidden=s!==id);
   if(id==='cam'){
-    pt.textContent=ta.value.trim()||'Cole o seu roteiro na tela inicial.';wTot=Math.max(1,words(pt.textContent));
-    paintChips();paintSliders();paintSets();paintCtrl();
+    wTot=Math.max(1,renderPrompt(ta.value.trim()||'Cole o seu roteiro na tela inicial.'));
+    $('cam').classList.toggle('raw',!!S.raw);
+    paintChips();paintSliders();paintSets();paintCtrl();paintQual();
     if(!stream)startCam();
     if(!loopOn){loopOn=true;requestAnimationFrame(draw)}
   }
@@ -537,8 +743,10 @@ $('setsClose').addEventListener('click',()=>$('sets').hidden=true);
 addEventListener('resize',layoutText);
 addEventListener('keydown',e=>{if($('cam').hidden)return;if(e.key===' '){e.preventDefault();setScroll(!scrolling)}else if(e.key==='Enter')$('rec').click()});
 
-if(gl)setupGL();else showMsg('Este aparelho não suporta os filtros (WebGL).');
+if(gl)setupGL();else S.raw=true;   // sem WebGL ainda grava, só que sem filtro
 paintSaved();stats();
+takeCopyFromUrl();
+addEventListener('hashchange',takeCopyFromUrl);
 }
 </script>
 </body>
